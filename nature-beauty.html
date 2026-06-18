@@ -1,0 +1,1726 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>自然之美 · 四章</title>
+
+<!-- TensorFlow.js + MediaPipe 模型（稳定 CDN） -->
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-core@4.20.0/dist/tf-core.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-converter@4.20.0/dist/tf-converter.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-webgl@4.20.0/dist/tf-backend-webgl.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_detection@0.4.1646425229/face_detection.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/hand-pose-detection@2.0.1/dist/hand-pose-detection.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/face-detection@1.0.3/dist/face-detection.min.js"></script>
+
+<style>
+  /* =========================================================
+     自然之美 - v6 强化识别 + 实时状态卡版
+     配色：雾白 #f4f1ea / 青苔浅绿 #a8c4a2 / 朦胧青蓝 #b9cdd1 / 浅米黄 #e8dcc0
+     ========================================================= */
+  :root {
+    --bg-mist:  #f4f1ea;
+    --bg-moss:  #a8c4a2;
+    --bg-cyan:  #b9cdd1;
+    --bg-sand:  #e8dcc0;
+    --ink:      #4a5a52;
+    --ink-soft: #7d8a82;
+    --line:     #d8d2c4;
+    --shadow:   0 6px 24px rgba(74, 90, 82, 0.18);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    overflow: hidden;
+    font-family: "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
+    color: var(--ink);
+    background: #2a3540;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* =====================================================
+     4 张用户图片作背景
+     ===================================================== */
+  .bg-layer {
+    position: fixed; inset: 0;
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    opacity: 0;
+    transition: opacity 1.2s ease;
+    z-index: 0;
+    pointer-events: none;
+  }
+  .bg-layer.show { opacity: 1; }
+  #bg-0 { background-image: url('bg/p1.jpg'); }
+  #bg-1 { background-image: url('bg/p2.jpg'); }
+  #bg-2 { background-image: url('bg/p3.jpg'); }
+  #bg-3 { background-image: url('bg/p4.jpg'); }
+
+  .bg-veil {
+    position: fixed; inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    background:
+      linear-gradient(90deg, rgba(0,0,0,0.10) 0%, rgba(0,0,0,0.0) 50%, rgba(0,0,0,0.20) 100%);
+  }
+
+  /* =====================================================
+     摄像头画中画（左侧）
+     ===================================================== */
+  .cam-frame {
+    position: fixed;
+    left: 4vw;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 30vw;
+    max-width: 340px;
+    aspect-ratio: 3/4;
+    border-radius: 6px;
+    overflow: hidden;
+    z-index: 3;
+    border: 1px solid rgba(255,255,255,0.45);
+    background: rgba(0,0,0,0.25);
+    box-shadow: var(--shadow);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.9s ease;
+  }
+  .cam-frame.show { opacity: 1; pointer-events: auto; }
+  #video {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    transform: scaleX(-1);
+    filter: saturate(0.7) brightness(1.05);
+    transition: opacity 0.8s ease;
+  }
+  .cam-placeholder {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    color: rgba(255,255,255,0.7);
+    font-size: 12px;
+    letter-spacing: 0.2em;
+    text-align: center;
+    padding: 20px;
+    background:
+      radial-gradient(circle at 50% 40%, rgba(255,255,255,0.06), transparent 60%);
+  }
+
+  /* =====================================================
+     实时识别状态小卡（摄像头右上角悬浮）
+     实时显示：检测到手数 / 关键点数 / 手势名 / 置信度
+     ===================================================== */
+  .recog-card {
+    position: absolute;
+    top: 10px; right: 10px;
+    z-index: 5;
+    padding: 10px 12px;
+    background: rgba(20, 30, 28, 0.55);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 4px;
+    color: #f4f1ea;
+    font-size: 11px;
+    line-height: 1.7;
+    letter-spacing: 0.05em;
+    min-width: 130px;
+    pointer-events: none;
+    transition: opacity 0.4s ease;
+  }
+  .recog-card .lbl { color: rgba(255,255,255,0.55); }
+  .recog-card .val { color: #f4f1ea; font-weight: 500; }
+  .recog-card .val.live { color: #b9e8b9; }
+  .recog-card .val.idle { color: #d8c98a; }
+  .recog-card .val.warn { color: #e8a8a8; }
+  .recog-card .bar-wrap {
+    height: 3px;
+    background: rgba(255,255,255,0.15);
+    border-radius: 2px;
+    margin-top: 4px;
+    overflow: hidden;
+  }
+  .recog-card .bar {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #b9e8b9, #e8d4a8);
+    border-radius: 2px;
+    transition: width 0.2s ease;
+  }
+  .recog-card .dot-live {
+    display: inline-block;
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: #b9e8b9;
+    margin-right: 4px;
+    box-shadow: 0 0 6px #b9e8b9;
+    animation: pulse 1.5s ease-in-out infinite;
+  }
+  .recog-card .dot-idle {
+    display: inline-block;
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: rgba(255,255,255,0.4);
+    margin-right: 4px;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.4; transform: scale(0.8); }
+  }
+
+  /* =====================================================
+     特效画布
+     ===================================================== */
+  #fxCanvas {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+    z-index: 4;
+  }
+  /* 识别骨架叠加层（画关键点便于调试） */
+  #skCanvas {
+    position: fixed; inset: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+    z-index: 5;
+  }
+
+  /* =====================================================
+     标题与文案
+     ===================================================== */
+  .title-cn { font-weight: 300; letter-spacing: 0.6em; color: var(--ink); }
+  .copy-block {
+    position: fixed;
+    right: 5vw;
+    top: 50%;
+    width: 380px;
+    max-width: 36vw;
+    padding: 38px 34px;
+    background: rgba(255,255,255,0.42);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(255,255,255,0.55);
+    border-radius: 4px;
+    box-shadow: var(--shadow);
+    z-index: 6;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.9s ease, transform 0.9s ease;
+    transform: translateY(-50%) translateX(20px);
+  }
+  .copy-block.show {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(-50%) translateX(0);
+  }
+  .copy-block .ch-title {
+    font-size: 22px;
+    font-weight: 400;
+    letter-spacing: 0.4em;
+    color: var(--ink);
+    margin-bottom: 18px;
+    display: flex; align-items: center; gap: 12px;
+  }
+  .copy-block .ch-title::before {
+    content: ""; display: inline-block;
+    width: 24px; height: 1px;
+    background: var(--ink-soft);
+  }
+  .copy-block .ch-body {
+    font-size: 14px;
+    line-height: 2;
+    letter-spacing: 0.12em;
+    color: var(--ink);
+  }
+  .copy-block .ch-tip {
+    margin-top: 22px;
+    font-size: 11px;
+    color: var(--ink-soft);
+    letter-spacing: 0.3em;
+    border-top: 1px dashed var(--line);
+    padding-top: 14px;
+  }
+
+  /* =====================================================
+     分页容器
+     ===================================================== */
+  .pages { position: fixed; inset: 0; z-index: 5; }
+  .page {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.9s ease;
+  }
+  .page.show { opacity: 1; pointer-events: auto; }
+  .cover { flex-direction: column; text-align: center; gap: 28px; }
+  .cover .title-cn {
+    font-size: clamp(48px, 7vw, 96px);
+    color: #f4f1ea;
+    text-shadow: 0 2px 18px rgba(0,0,0,0.45);
+  }
+  .cover .lead {
+    font-size: 16px;
+    color: rgba(255,255,255,0.85);
+    letter-spacing: 0.25em;
+    line-height: 2;
+    max-width: 720px;
+    text-shadow: 0 1px 8px rgba(0,0,0,0.45);
+  }
+  .cover .hint {
+    margin-top: 40px;
+    font-size: 12px;
+    color: rgba(255,255,255,0.7);
+    letter-spacing: 0.4em;
+    text-shadow: 0 1px 6px rgba(0,0,0,0.45);
+  }
+  .cover .deco-line {
+    width: 80px; height: 1px;
+    background: rgba(255,255,255,0.6);
+  }
+
+  /* 翻页指示器 */
+  .page-indicator {
+    position: fixed;
+    top: 28px; left: 50%;
+    transform: translateX(-50%);
+    z-index: 40;
+    display: flex; gap: 14px;
+    padding: 10px 18px;
+    background: rgba(255,255,255,0.4);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(255,255,255,0.5);
+    border-radius: 40px;
+  }
+  .dot {
+    width: 28px; height: 3px;
+    background: rgba(255,255,255,0.5);
+    border-radius: 2px;
+    transition: all 0.4s ease;
+    cursor: pointer;
+  }
+  .dot.active { background: #f4f1ea; width: 40px; }
+
+  /* 状态面板（右上，更详细） */
+  .status-panel {
+    position: fixed;
+    top: 28px; right: 28px;
+    z-index: 40;
+    width: 260px;
+    padding: 16px 18px;
+    background: rgba(255,255,255,0.55);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(255,255,255,0.5);
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--ink);
+    line-height: 1.9;
+    box-shadow: var(--shadow);
+  }
+  .status-panel .row { display: flex; justify-content: space-between; }
+  .status-panel .row .v { color: var(--ink-soft); }
+  .status-panel .ok { color: #6b8a6e; }
+  .status-panel .warn { color: #b3895b; }
+  .status-panel .err { color: #b06b6b; }
+
+  /* 摄像头开关 */
+  .cam-btn {
+    position: fixed;
+    bottom: 28px; left: 28px;
+    z-index: 40;
+    padding: 10px 22px;
+    background: rgba(255,255,255,0.5);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(255,255,255,0.5);
+    border-radius: 40px;
+    color: var(--ink);
+    font-size: 12px;
+    letter-spacing: 0.3em;
+    cursor: pointer;
+    transition: all 0.3s ease;
+    font-family: inherit;
+  }
+  .cam-btn:hover { background: rgba(255,255,255,0.8); }
+  .cam-btn.on { color: #6b8a6e; }
+
+  /* 翻页箭头 */
+  .nav-arrow {
+    position: fixed;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 56px; height: 56px;
+    border-radius: 50%;
+    background: rgba(255,255,255,0.4);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255,255,255,0.5);
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    z-index: 50;
+    color: #f4f1ea;
+    font-size: 22px;
+    font-weight: 200;
+    transition: all 0.3s ease;
+    box-shadow: var(--shadow);
+  }
+  .nav-arrow:hover { background: rgba(255,255,255,0.75); transform: translateY(-50%) scale(1.05); }
+  .nav-arrow.prev { left: 28px; }
+  .nav-arrow.next { right: 28px; }
+  .nav-arrow:disabled { opacity: 0.3; cursor: not-allowed; }
+
+  /* 浮层提示 */
+  .toast {
+    position: fixed;
+    left: 50%; bottom: 80px;
+    transform: translateX(-50%);
+    z-index: 60;
+    max-width: 480px;
+    padding: 14px 28px;
+    background: rgba(74, 90, 82, 0.92);
+    color: #f4f1ea;
+    font-size: 13px;
+    letter-spacing: 0.1em;
+    border-radius: 4px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.4s ease, transform 0.4s ease;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(-6px); }
+  .toast.warn { background: rgba(179, 137, 91, 0.95); }
+  .toast.err  { background: rgba(176, 107, 107, 0.95); }
+
+  /* Loading 蒙层 */
+  .loading {
+    position: fixed; inset: 0;
+    z-index: 100;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    gap: 18px;
+    background: rgba(244, 241, 234, 0.96);
+    transition: opacity 0.6s ease;
+  }
+  .loading.hide { opacity: 0; pointer-events: none; }
+  .loading .spin {
+    width: 36px; height: 36px;
+    border: 1.5px solid var(--line);
+    border-top-color: var(--ink-soft);
+    border-radius: 50%;
+    animation: spin 1.2s linear infinite;
+  }
+  .loading .txt {
+    font-size: 13px;
+    color: var(--ink-soft);
+    letter-spacing: 0.4em;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  @media (max-width: 900px) {
+    .cam-frame { width: 36vw; left: 3vw; }
+    .copy-block { width: 90vw; max-width: 90vw; right: 5vw; }
+    .status-panel { width: 220px; font-size: 11px; }
+  }
+  @media (max-width: 600px) {
+    .status-panel { display: none; }
+    .nav-arrow { width: 44px; height: 44px; }
+    .nav-arrow.prev { left: 12px; }
+    .nav-arrow.next { right: 12px; }
+    .cam-frame { width: 44vw; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Loading -->
+<div class="loading" id="loading">
+  <div class="spin"></div>
+  <div class="txt" id="loadingText">正在唤醒山野…</div>
+</div>
+
+<!-- 4 层背景图 -->
+<div class="bg-layer show" id="bg-0"></div>
+<div class="bg-layer" id="bg-1"></div>
+<div class="bg-layer" id="bg-2"></div>
+<div class="bg-layer" id="bg-3"></div>
+<div class="bg-veil"></div>
+
+<!-- 摄像头画中画 + 实时识别状态小卡 -->
+<div class="cam-frame" id="camFrame">
+  <video id="video" autoplay muted playsinline></video>
+  <div class="cam-placeholder" id="camPh">点击左下「开启摄像头」以体验互动</div>
+  <!-- 实时识别小卡 -->
+  <div class="recog-card" id="recogCard">
+    <div><span class="dot-idle" id="rDot"></span><span class="lbl">识别中…</span></div>
+    <div><span class="lbl">手</span> <span class="val" id="rHand">—</span></div>
+    <div><span class="lbl">脸</span> <span class="val" id="rFace">—</span></div>
+    <div><span class="lbl">手势</span> <span class="val" id="rGesture">—</span></div>
+    <div><span class="lbl">FPS</span> <span class="val" id="rFps">—</span></div>
+  </div>
+</div>
+
+<!-- 特效画布 + 骨架叠加层 -->
+<canvas id="fxCanvas"></canvas>
+<canvas id="skCanvas"></canvas>
+
+<!-- 顶部翻页指示 -->
+<div class="page-indicator" id="indicator">
+  <div class="dot active" data-i="0"></div>
+  <div class="dot" data-i="1"></div>
+  <div class="dot" data-i="2"></div>
+  <div class="dot" data-i="3"></div>
+</div>
+
+<!-- 状态面板（右上） -->
+<div class="status-panel" id="status">
+  <div class="row"><span>摄像头</span><span class="v" id="sCam">未开启</span></div>
+  <div class="row"><span>手势模型</span><span class="v" id="sHand">加载中</span></div>
+  <div class="row"><span>人脸模型</span><span class="v" id="sFace">加载中</span></div>
+  <div class="row"><span>当前手势</span><span class="v" id="sGesture">—</span></div>
+  <div class="row"><span>人脸</span><span class="v" id="sFaceDet">—</span></div>
+</div>
+
+<button class="cam-btn" id="camBtn">开启摄像头</button>
+
+<button class="nav-arrow prev" id="prevBtn" disabled>‹</button>
+<button class="nav-arrow next" id="nextBtn">›</button>
+
+<!-- 分页 -->
+<div class="pages" id="pages">
+  <section class="page show cover" data-page="0">
+    <div class="title-cn">自然之美</div>
+    <div class="deco-line"></div>
+    <div class="lead">跟随手势与神态，邂逅山野间的万千风物</div>
+    <div class="hint">轻触右侧箭头开始 · 滑动亦可</div>
+  </section>
+  <section class="page" data-page="1"></section>
+  <section class="page" data-page="2"></section>
+  <section class="page" data-page="3"></section>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<div class="copy-block" data-page="1">
+  <div class="ch-title">萤火之章</div>
+  <div class="ch-body">暮色降临，萤火提着细碎星光穿梭于林间微光，点点萤火是大自然赠予黑夜温柔的浪漫。</div>
+  <div class="ch-tip">伸出 OK 手势 · 唤醒萤火</div>
+</div>
+<div class="copy-block" data-page="2">
+  <div class="ch-title">彩蝶之章</div>
+  <div class="ch-body">彩蝶蹁跹掠过山野花丛，随风起舞，奔赴一场与自然的邂逅。</div>
+  <div class="ch-tip">张开五指 · 蝴蝶纷飞</div>
+</div>
+<div class="copy-block" data-page="3">
+  <div class="ch-title">草木雨雾</div>
+  <div class="ch-body">细雨滋养土地，藤蔓缠绕时光，一草一木皆是自然无声的絮语。</div>
+  <div class="ch-tip">竖起食指 · 嫩草与细雨 · 持续3秒 · 草上开花 · 转头 · 柳条随风</div>
+</div>
+
+<script>
+/* =========================================================
+   自然之美 · v6 强化识别版
+   - MediaPipe Hands 直链 (full 模型, 准确率高)
+   - MediaPipe Face Detection 直链
+   - 实时识别状态小卡
+   - 滑动平均降噪 + 8 字段手指判定
+   ========================================================= */
+(function(){
+  'use strict';
+
+  // ---------- 工具 ----------
+  const $ = (id) => document.getElementById(id);
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const choice = (arr) => arr[Math.floor(Math.random() * arr.length)];
+  const safe = (fn, fb) => { try { return fn(); } catch(e){ return fb; } };
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  // ---------- 全局错误监听 ----------
+  window.addEventListener('error', (e) => {
+    console.warn('[GlobalError]', e && e.message);
+    showToast('页面发生轻微异常，已自动忽略', 'warn');
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    console.warn('[UnhandledRejection]', e && e.reason);
+    showToast('异步加载异常，已容错处理', 'warn');
+    if (e && e.preventDefault) e.preventDefault();
+  });
+
+  // ---------- 浮层 ----------
+  const toastEl = $('toast');
+  let toastTimer = null;
+  function showToast(msg, type){
+    if (!toastEl) return;
+    toastEl.textContent = msg;
+    toastEl.className = 'toast show' + (type ? ' ' + type : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.className = 'toast'; }, 3200);
+  }
+
+  // ---------- 状态 ----------
+  const state = {
+    page: 0,
+    camOn: false,
+    handModel: null,
+    faceModel: null,
+    lastGesture: '—',
+    lastFaceState: '—',
+    // 滑动平均后的稳定手势
+    stableGesture: '—',
+    lastHandSeen: 0,
+    lastFaceSeen: 0,
+    // 帧率统计
+    fps: 0,
+    detectFps: 0,
+    // 手势"激活"态：识别到目标手势后保持激活，松手 600ms 后渐隐
+    gestureActive: { ok:false, open:false, one:false },
+    // P4 食指持续时间计时（ms 时间戳，0=未开始）
+    oneHoldStart: 0,
+    // 是否已触发3秒开花
+    bloomTriggered: false,
+    pageFX: {
+      0: null,
+      1: [],
+      2: [],
+      3: { grass:[], drops:[], vines:[], flowers:[] }
+    },
+    // 识别卡显示用的状态
+    recog: {
+      hand: 0, handScore: 0,
+      face: 0, faceScore: 0
+    }
+  };
+
+  // ---------- 文案块/摄像头框按页切换 ----------
+  const copyBlocks = document.querySelectorAll('.copy-block');
+  const camFrame   = $('camFrame');
+  const camPh      = $('camPh');
+  const bgLayers   = [0,1,2,3].map(i => $('bg-' + i));
+  const recogCard  = $('recogCard');
+
+  function showSceneChrome(idx){
+    bgLayers.forEach((el, i) => el.classList.toggle('show', i === idx));
+    copyBlocks.forEach(b => b.classList.toggle('show', Number(b.dataset.page) === idx));
+    camFrame.classList.toggle('show', idx !== 0);
+    // 识别卡仅在 P2/3/4 摄像头可见时显示
+    recogCard.style.opacity = (idx !== 0) ? '1' : '0';
+  }
+
+  // ---------- 摄像头 ----------
+  const video = $('video');
+  async function startCamera(){
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setStatus('sCam', '不支持', 'err');
+      showToast('当前浏览器不支持摄像头', 'err');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: 1280, height: 720, facingMode: 'user' },
+        audio: false
+      });
+      video.srcObject = stream;
+      await video.play();
+      if (camPh) camPh.style.display = 'none';
+      state.camOn = true;
+      $('camBtn').textContent = '关闭摄像头';
+      $('camBtn').classList.add('on');
+      setStatus('sCam', '已开启', 'ok');
+      showToast('摄像头已开启 · 请做手势', 'ok' in {ok:true} ? '' : '');
+    } catch (err) {
+      console.warn('Camera err:', err);
+      setStatus('sCam', '未授权', 'err');
+      let msg = '无法访问摄像头';
+      if (err && err.name === 'NotAllowedError') msg = '摄像头权限被拒绝，请在浏览器设置中允许';
+      else if (err && err.name === 'NotFoundError') msg = '未检测到摄像头设备';
+      else if (err && err.name === 'NotReadableError') msg = '摄像头被其他程序占用';
+      showToast(msg, 'err');
+    }
+  }
+  function stopCamera(){
+    try {
+      const s = video.srcObject;
+      if (s) s.getTracks().forEach(t => t.stop());
+    } catch(e){}
+    video.srcObject = null;
+    if (camPh) camPh.style.display = 'flex';
+    state.camOn = false;
+    $('camBtn').textContent = '开启摄像头';
+    $('camBtn').classList.remove('on');
+    setStatus('sCam', '已关闭', '');
+    setStatus('sGesture', '—');
+    setStatus('sFaceDet', '—');
+  }
+  $('camBtn').addEventListener('click', () => {
+    if (state.camOn) stopCamera(); else startCamera();
+  });
+
+  // ---------- 状态面板 ----------
+  function setStatus(id, text, type){
+    const el = $(id);
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'v' + (type ? ' ' + type : '');
+  }
+  function setRecog(id, text, cls){
+    const el = $(id);
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'val' + (cls ? ' ' + cls : '');
+  }
+
+  // ---------- 模型加载 ----------
+  // MediaPipe 模型直链（jsDelivr + Google Storage 镜像）
+  const MP_HANDS_BASE = 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240';
+  const MP_FACE_BASE  = 'https://cdn.jsdelivr.net/npm/@mediapipe/face_detection@0.4.1646425229';
+
+  async function loadModels(){
+    // 手势模型：MediaPipe Hands full（最准）
+    try {
+      if (!window.handPoseDetection) throw new Error('hand-pose-detection 库未加载');
+      if (!window.Hands) throw new Error('MediaPipe Hands 未加载');
+      setStatus('sHand', '加载中…');
+      setRecog('rHand', '加载中…', 'warn');
+      const detectorType = handPoseDetection.SupportedModels.MediaPipeHands;
+      state.handModel = await handPoseDetection.createDetector(detectorType, {
+        runtime: 'mediapipe',
+        solutionPath: MP_HANDS_BASE,
+        modelType: 'full',         // 用 full 比 lite 准确率高很多
+        maxHands: 1
+      });
+      setStatus('sHand', '就绪', 'ok');
+      setRecog('rHand', '就绪', 'live');
+      console.log('[v6] Hand model ready');
+    } catch (e) {
+      console.warn('Hand model load fail:', e);
+      // 失败回退到 tfjs + lite
+      try {
+        if (!window.handPoseDetection) throw e;
+        const detectorType = handPoseDetection.SupportedModels.MediaPipeHands;
+        state.handModel = await handPoseDetection.createDetector(detectorType, {
+          runtime: 'tfjs',
+          modelType: 'lite',
+          maxHands: 1
+        });
+        setStatus('sHand', '回退 lite', 'warn');
+        setRecog('rHand', '回退', 'warn');
+        console.log('[v6] Hand model fallback to tfjs/lite');
+      } catch (e2) {
+        setStatus('sHand', '加载失败', 'err');
+        setRecog('rHand', '失败', 'warn');
+        showToast('手势模型加载失败', 'err');
+      }
+    }
+
+    // 人脸模型：MediaPipe Face Detection short range
+    try {
+      if (!window.faceDetection) throw new Error('face-detection 库未加载');
+      if (!window.FaceDetection) throw new Error('MediaPipe FaceDetection 未加载');
+      setStatus('sFace', '加载中…');
+      setRecog('rFace', '加载中…', 'warn');
+      const faceModelType = faceDetection.SupportedModels.MediaPipeFaceDetector;
+      state.faceModel = await faceDetection.createDetector(faceModelType, {
+        runtime: 'mediapipe',
+        solutionPath: MP_FACE_BASE,
+        maxFaces: 1
+      });
+      setStatus('sFace', '就绪', 'ok');
+      setRecog('rFace', '就绪', 'live');
+      console.log('[v6] Face model ready');
+    } catch (e) {
+      console.warn('Face model load fail:', e);
+      try {
+        if (!window.faceDetection) throw e;
+        const faceModelType = faceDetection.SupportedModels.MediaPipeFaceDetector;
+        state.faceModel = await faceDetection.createDetector(faceModelType, {
+          runtime: 'tfjs',
+          maxFaces: 1
+        });
+        setStatus('sFace', '回退 tfjs', 'warn');
+        setRecog('rFace', '回退', 'warn');
+        console.log('[v6] Face model fallback to tfjs');
+      } catch (e2) {
+        setStatus('sFace', '加载失败', 'err');
+        setRecog('rFace', '失败', 'warn');
+        showToast('人脸模型加载失败', 'err');
+      }
+    }
+
+    $('loading').classList.add('hide');
+    $('loadingText').textContent = '已进入山野';
+  }
+
+  // ---------- 翻页 ----------
+  const pageEls = document.querySelectorAll('.page');
+  const dots    = document.querySelectorAll('.dot');
+  const prevBtn = $('prevBtn');
+  const nextBtn = $('nextBtn');
+
+  function goPage(idx){
+    idx = Math.max(0, Math.min(3, idx));
+    if (idx === state.page) return;
+    state.page = idx;
+    pageEls.forEach(p => p.classList.toggle('show', Number(p.dataset.page) === idx));
+    dots.forEach((d, i) => d.classList.toggle('active', i === idx));
+    prevBtn.disabled = idx === 0;
+    nextBtn.disabled = idx === 3;
+    showSceneChrome(idx);
+    clearPageFXExcept(idx);
+    state.lastGesture = '—';
+    state.lastFaceState = '—';
+    state.stableGesture = '—';
+    setStatus('sGesture', '等待手势…', 'warn');
+    setStatus('sFaceDet', '等待人脸…', 'warn');
+  }
+  prevBtn.addEventListener('click', () => goPage(state.page - 1));
+  nextBtn.addEventListener('click', () => goPage(state.page + 1));
+  dots.forEach(d => d.addEventListener('click', () => goPage(Number(d.dataset.i))));
+
+  let touchX = null;
+  document.addEventListener('touchstart', e => { touchX = e.touches[0].clientX; }, {passive:true});
+  document.addEventListener('touchend', e => {
+    if (touchX == null) return;
+    const dx = e.changedTouches[0].clientX - touchX;
+    if (Math.abs(dx) > 60) {
+      if (dx > 0) goPage(state.page - 1);
+      else goPage(state.page + 1);
+    }
+    touchX = null;
+  }, {passive:true});
+  document.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft') goPage(state.page - 1);
+    else if (e.key === 'ArrowRight') goPage(state.page + 1);
+  });
+
+  function clearPageFXExcept(keepIdx){
+    Object.keys(state.pageFX).forEach(k => {
+      const idx = Number(k);
+      if (idx === keepIdx) return;
+      const v = state.pageFX[idx];
+      if (Array.isArray(v)) v.length = 0;
+      else if (v && typeof v === 'object') {
+        v.grass.length = 0; v.drops.length = 0; v.vines.length = 0;
+        if (v.flowers) v.flowers.length = 0;
+      }
+    });
+    state.gestureActive.ok   = false;
+    state.gestureActive.open = false;
+    state.gestureActive.one  = false;
+    // 重置开花计时
+    state.oneHoldStart = 0;
+    state.bloomTriggered = false;
+  }
+
+  // ---------- 画布基础 ----------
+  const canvas = $('fxCanvas');
+  const ctx = canvas.getContext('2d');
+  const skCanvas = $('skCanvas');
+  const skCtx = skCanvas.getContext('2d');
+  function resizeCanvas(){
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    [canvas, skCanvas].forEach(c => {
+      c.width  = window.innerWidth  * dpr;
+      c.height = window.innerHeight * dpr;
+      c.style.width  = window.innerWidth  + 'px';
+      c.style.height = window.innerHeight + 'px';
+    });
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    skCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+  const W = () => window.innerWidth;
+  const H = () => window.innerHeight;
+
+  // =========================================================
+  //  各种效果（与 v5 相同）
+  // =========================================================
+  function makeFirefly(){
+    return {
+      x: rand(0, W()),
+      y: rand(H() * 0.1, H() * 0.9),
+      r: rand(4, 9),
+      // 极慢速度，漂浮感
+      vx: rand(-0.12, 0.12),
+      vy: rand(-0.18, 0.05),
+      phase: Math.random() * Math.PI * 2,
+      phaseSpeed: rand(0.008, 0.018),   // 缓慢漂移
+      flicker: rand(0.012, 0.028),
+      hue: rand(45, 68),
+      life: 1,
+      maxLife: rand(420, 720)            // 更长寿命
+    };
+  }
+  function updateFireflies(){
+    if (state.page !== 1) return;
+    const arr = state.pageFX[1];
+    const active = state.gestureActive.ok;
+    if (active) {
+      if (arr.length < 55 && Math.random() < 0.45) arr.push(makeFirefly());
+    } else {
+      if (arr.length > 0 && Math.random() < 0.05) arr.pop();
+    }
+    for (let i = arr.length - 1; i >= 0; i--){
+      const f = arr[i];
+      // 缓慢漂浮：sin 波动主导移动，直线速度极小
+      f.x += f.vx + Math.sin(f.phase * 0.7) * 0.35;
+      f.y += f.vy + Math.cos(f.phase * 0.5) * 0.18;
+      f.phase += f.phaseSpeed;
+      f.life++;
+      // 超出边界柔和回弹
+      if (f.x < 20)      f.vx = Math.abs(f.vx) * 0.5;
+      if (f.x > W()-20)  f.vx = -Math.abs(f.vx) * 0.5;
+      if (f.y < 20)      f.vy = Math.abs(f.vy) * 0.5;
+      if (f.y > H()-20)  f.vy = -Math.abs(f.vy) * 0.5;
+
+      const over = f.life >= f.maxLife;
+      if (!active) f.life += 4;
+      if (over) {
+        if (active) arr[i] = makeFirefly();
+        else arr.splice(i, 1);
+      }
+    }
+  }
+  function drawFireflies(){
+    if (state.page !== 1) return;
+    const arr = state.pageFX[1];
+    ctx.save();
+    for (const f of arr){
+      const a = (Math.sin(f.life * f.flicker) * 0.5 + 0.5) * 0.85 + 0.15;
+      const grad = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r * 5);
+      grad.addColorStop(0, `hsla(${f.hue}, 60%, 80%, ${a * 0.6})`);
+      grad.addColorStop(1, `hsla(${f.hue}, 60%, 80%, 0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath(); ctx.arc(f.x, f.y, f.r * 5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = `hsla(${f.hue}, 80%, 88%, ${a})`;
+      ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  const BUTTERFLY_PALETTE = [
+    [232,  85, 142], [255, 138,  64], [ 86, 156, 214],
+    [123, 200,  92], [255, 198,  62], [168, 108, 224],
+    [240,  92,  92], [ 92, 220, 200], [255, 168, 200], [126,  92, 220],
+    [255,  80,  80], [ 80, 200, 255], [255, 220,  80], [180,  60, 200]
+  ];
+  function makeButterfly(){
+    const c = choice(BUTTERFLY_PALETTE);
+    // 随机出现在全屏任意位置，边缘也可以
+    return {
+      x: rand(-40, W() + 40),
+      y: rand(-40, H() + 40),
+      // 极低速度，漂浮飘移感
+      vx: rand(-0.40, 0.40),
+      vy: rand(-0.28, 0.28),
+      wing: Math.random() * Math.PI * 2,
+      wingSpeed: rand(0.05, 0.11),
+      size: rand(24, 42),          // 更大
+      color: c,
+      accent: [Math.min(255, c[0]+40), Math.min(255, c[1]+40), Math.min(255, c[2]+40)],
+      phase: Math.random() * Math.PI * 2,
+      phaseSpeed: rand(0.005, 0.012),
+      turnTimer: rand(100, 280),
+      turnSmooth: { vx: rand(-0.40, 0.40), vy: rand(-0.28, 0.28) },
+      // 透明度：用于消散
+      alpha: 0,                    // 淡入
+      fadeIn: true
+    };
+  }
+  function updateButterflies(){
+    if (state.page !== 2) return;
+    const arr = state.pageFX[2];
+    const active = state.gestureActive.open;
+    if (active) {
+      // 激活：大量涌现，最多 65 只
+      if (arr.length < 65 && Math.random() < 0.75) arr.push(makeButterfly());
+    } else {
+      // 手势消失：快速清空（每帧大概率移除）
+      for (let i = arr.length - 1; i >= 0; i--) {
+        arr[i].alpha -= 0.035;   // 快速淡出
+        if (arr[i].alpha <= 0) arr.splice(i, 1);
+      }
+    }
+    for (let i = arr.length - 1; i >= 0; i--){
+      const b = arr[i];
+      // 淡入
+      if (b.fadeIn) {
+        b.alpha = Math.min(1, b.alpha + 0.04);
+        if (b.alpha >= 1) b.fadeIn = false;
+      }
+      b.x += b.vx + Math.sin(b.phase * 0.6) * 0.22;
+      b.y += b.vy + Math.cos(b.phase * 0.4) * 0.16;
+      b.phase += b.phaseSpeed;
+      b.wing += b.wingSpeed;
+      b.turnTimer--;
+      if (b.turnTimer <= 0){
+        b.turnSmooth.vx = rand(-0.45, 0.45);
+        b.turnSmooth.vy = rand(-0.32, 0.32);
+        b.turnTimer = rand(120, 280);
+      }
+      b.vx += (b.turnSmooth.vx - b.vx) * 0.012;
+      b.vy += (b.turnSmooth.vy - b.vy) * 0.012;
+      // 软边界回弹
+      if (b.x < 20)      b.vx = Math.abs(b.vx) * 0.4;
+      if (b.x > W()-20)  b.vx = -Math.abs(b.vx) * 0.4;
+      if (b.y < 20)      b.vy = Math.abs(b.vy) * 0.4;
+      if (b.y > H()-20)  b.vy = -Math.abs(b.vy) * 0.4;
+    }
+  }
+  function drawButterflies(){
+    if (state.page !== 2) return;
+    const arr = state.pageFX[2];
+    ctx.save();
+    for (const b of arr){
+      const flap = Math.sin(b.wing) * 0.75 + 0.55;
+      const [r, g, bl] = b.color;
+      const [r2, g2, bl2] = b.accent;
+      const a = b.alpha;   // 整体透明度
+      // 外光晕（绚丽感）
+      const glowR = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.size * 1.4);
+      glowR.addColorStop(0, `rgba(${r}, ${g}, ${bl}, ${0.22 * a})`);
+      glowR.addColorStop(1, `rgba(${r}, ${g}, ${bl}, 0)`);
+      ctx.fillStyle = glowR;
+      ctx.beginPath();
+      ctx.ellipse(b.x, b.y, b.size * 1.4, b.size * 1.1, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // 阴影
+      ctx.fillStyle = `rgba(${r}, ${g}, ${bl}, ${0.15 * a})`;
+      ctx.beginPath();
+      ctx.ellipse(b.x, b.y + b.size*0.7, b.size*0.4, b.size*0.12, 0, 0, Math.PI*2);
+      ctx.fill();
+      // 上翅（主色）
+      ctx.fillStyle = `rgba(${r}, ${g}, ${bl}, ${0.88 * a})`;
+      ctx.beginPath();
+      ctx.ellipse(b.x - b.size*0.5, b.y - b.size*0.25, b.size*flap*0.58, b.size*0.48, -0.4, 0, Math.PI*2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(b.x + b.size*0.5, b.y - b.size*0.25, b.size*flap*0.58, b.size*0.48, 0.4, 0, Math.PI*2);
+      ctx.fill();
+      // 翅膀内层亮色花纹（更绚丽）
+      ctx.fillStyle = `rgba(${r2}, ${g2}, ${bl2}, ${0.92 * a})`;
+      ctx.beginPath();
+      ctx.ellipse(b.x - b.size*0.5, b.y - b.size*0.25, b.size*flap*0.28, b.size*0.22, -0.4, 0, Math.PI*2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(b.x + b.size*0.5, b.y - b.size*0.25, b.size*flap*0.28, b.size*0.22, 0.4, 0, Math.PI*2);
+      ctx.fill();
+      // 翅膀白色高光点
+      ctx.fillStyle = `rgba(255, 255, 255, ${0.55 * a})`;
+      ctx.beginPath();
+      ctx.arc(b.x - b.size*0.52, b.y - b.size*0.32, b.size*0.08, 0, Math.PI*2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(b.x + b.size*0.52, b.y - b.size*0.32, b.size*0.08, 0, Math.PI*2);
+      ctx.fill();
+      // 下翅
+      ctx.fillStyle = `rgba(${r2}, ${g2}, ${bl2}, ${0.88 * a})`;
+      ctx.beginPath();
+      ctx.ellipse(b.x - b.size*0.35, b.y + b.size*0.25, b.size*flap*0.44, b.size*0.38, 0.3, 0, Math.PI*2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(b.x + b.size*0.35, b.y + b.size*0.25, b.size*flap*0.44, b.size*0.38, -0.3, 0, Math.PI*2);
+      ctx.fill();
+      // 下翅内花纹
+      ctx.fillStyle = `rgba(${r}, ${g}, ${bl}, ${0.60 * a})`;
+      ctx.beginPath();
+      ctx.ellipse(b.x - b.size*0.32, b.y + b.size*0.28, b.size*flap*0.16, b.size*0.14, 0.3, 0, Math.PI*2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(b.x + b.size*0.32, b.y + b.size*0.28, b.size*flap*0.16, b.size*0.14, -0.3, 0, Math.PI*2);
+      ctx.fill();
+      // 身体
+      ctx.fillStyle = `rgba(${Math.max(r-60,20)}, ${Math.max(g-60,20)}, ${Math.max(bl-60,20)}, ${0.95 * a})`;
+      ctx.beginPath();
+      ctx.ellipse(b.x, b.y, 1.8, b.size*0.45, 0, 0, Math.PI*2);
+      ctx.fill();
+      // 触角
+      ctx.strokeStyle = `rgba(${Math.max(r-50,20)}, ${Math.max(g-50,20)}, ${Math.max(bl-50,20)}, ${0.9 * a})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(b.x, b.y - b.size*0.4);
+      ctx.quadraticCurveTo(b.x - 4, b.y - b.size*0.58, b.x - 5, b.y - b.size*0.7);
+      ctx.moveTo(b.x, b.y - b.size*0.4);
+      ctx.quadraticCurveTo(b.x + 4, b.y - b.size*0.58, b.x + 5, b.y - b.size*0.7);
+      ctx.stroke();
+      // 触角末端小球
+      ctx.fillStyle = `rgba(${Math.max(r-30,20)}, ${Math.max(g-30,20)}, ${Math.max(bl-30,20)}, ${0.9 * a})`;
+      ctx.beginPath(); ctx.arc(b.x - 5, b.y - b.size*0.7, 1.5, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(b.x + 5, b.y - b.size*0.7, 1.5, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function makeGrass(){
+    return {
+      x: rand(W() * 0.02, W() * 0.98),
+      h: rand(80, 160),                    // 更高：80-160px
+      phase: Math.random() * Math.PI * 2,
+      sway: rand(0.008, 0.022),            // 缓慢摇摆
+      swayAmp: rand(8, 16),                // 摆动幅度
+      green: rand(110, 158),
+      width: rand(1.5, 3.0)                // 宽度随机
+    };
+  }
+  function makeDrop(){
+    return {
+      x: rand(0, W()),
+      y: rand(-H() * 0.5, 0),
+      vy: rand(6, 11),
+      len: rand(14, 26),                   // 更长雨丝
+      alpha: rand(0.55, 0.85)             // 更明显透明度
+    };
+  }
+  // =========================================================
+  //  柳条系统：从顶部垂下，随风摇曳（替代原藤蔓）
+  //  - 6~7 枝，随机水平分布
+  //  - 每枝由多段贝塞尔曲线构成，带叶片
+  //  - 头部偏转（人脸左右）控制整体飘动方向
+  // =========================================================
+  const WILLOW_COUNT = 7;  // 柳枝数量
+  function makeWillow(index){
+    return {
+      x: rand(W() * 0.08, W() * 0.92),   // 随机分布
+      maxLen: rand(H() * 0.40, H() * 0.62),  // 垂落长度
+      curLen: 0,                              // 当前生长长度
+      phase: rand(0, Math.PI * 2),
+      phaseSpeed: rand(0.006, 0.015),
+      windOffset: rand(-1, 1),            // 初始偏移方向
+      segments: 8,
+      leafCount: rand(5, 9),
+      green: rand(100, 145),
+      thickness: rand(1.2, 2.2)
+    };
+  }
+  function initWillows(){
+    const willows = [];
+    for (let i = 0; i < WILLOW_COUNT; i++) willows.push(makeWillow(i));
+    state.pageFX[3].vines = willows;
+  }
+  function updateWillows(){
+    if (state.page !== 3) return;
+    const willows = state.pageFX[3].vines;
+    if (!willows || willows.length === 0) initWillows();
+    // 头部偏转映射到风向
+    let windDir = 0;
+    if (state.lastFaceState === 'left')  windDir = -1.0;
+    if (state.lastFaceState === 'right') windDir =  1.0;
+
+    for (const w of willows){
+      // 生长
+      if (w.curLen < w.maxLen) w.curLen = Math.min(w.maxLen, w.curLen + 2.5);
+      w.phase += w.phaseSpeed;
+      // 风向影响偏移，缓慢插值
+      w.windOffset += (windDir * 0.8 - w.windOffset) * 0.04;
+    }
+  }
+  function drawWillows(){
+    if (state.page !== 3) return;
+    const willows = state.pageFX[3].vines;
+    if (!willows) return;
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const w of willows){
+      if (w.curLen < 10) continue;
+      const baseX = w.x;
+      const baseY = 0;
+      // 主茎随风弯曲
+      const windSway = Math.sin(w.phase) * 18 + w.windOffset * 24;
+      const tipX = baseX + windSway;
+      const tipY = w.curLen;
+      // 控制点：弯曲成弧形
+      const cp1x = baseX + windSway * 0.3;
+      const cp1y = w.curLen * 0.35;
+      const cp2x = baseX + windSway * 0.7;
+      const cp2y = w.curLen * 0.7;
+
+      // 主茎（从上往下渐细）
+      for (let seg = 0; seg < w.segments; seg++){
+        const t0 = seg / w.segments;
+        const t1 = (seg + 1) / w.segments;
+        // 贝塞尔取点
+        const pt0 = bezier4(baseX, baseY, cp1x, cp1y, cp2x, cp2y, tipX, tipY, t0);
+        const pt1 = bezier4(baseX, baseY, cp1x, cp1y, cp2x, cp2y, tipX, tipY, t1);
+        const lw = w.thickness * (1 - t0 * 0.6);
+        ctx.strokeStyle = `rgba(${w.green - 15}, ${w.green + 30}, ${w.green - 10}, 0.88)`;
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        ctx.moveTo(pt0.x, pt0.y);
+        ctx.lineTo(pt1.x, pt1.y);
+        ctx.stroke();
+      }
+
+      // 沿茎分布叶片
+      for (let li = 0; li < w.leafCount; li++){
+        const t = (li + 1) / (w.leafCount + 1) * (w.curLen / w.maxLen);
+        const lp = bezier4(baseX, baseY, cp1x, cp1y, cp2x, cp2y, tipX, tipY, t);
+        const dir = (li % 2 === 0) ? 1 : -1;
+        const leafSway = Math.sin(w.phase + li * 0.8) * 5 * dir;
+        const lx = lp.x + dir * 10 + leafSway;
+        const ly = lp.y + 2;
+        ctx.fillStyle = `rgba(${w.green + 10}, ${w.green + 55}, ${w.green + 5}, 0.78)`;
+        ctx.beginPath();
+        ctx.ellipse(lx, ly, 8, 3.5, dir * 0.6 + leafSway * 0.05, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+  // 三次贝塞尔插值
+  function bezier4(x0,y0,x1,y1,x2,y2,x3,y3,t){
+    const mt = 1-t;
+    return {
+      x: mt*mt*mt*x0 + 3*mt*mt*t*x1 + 3*mt*t*t*x2 + t*t*t*x3,
+      y: mt*mt*mt*y0 + 3*mt*mt*t*y1 + 3*mt*t*t*y2 + t*t*t*y3
+    };
+  }
+  // 保留旧名兼容调用（updateVines → updateWillows）
+  function updateVines(){ updateWillows(); }
+  function drawVines(){ drawWillows(); }
+  // initVines 初始化柳条
+  function initVines(){ initWillows(); }
+  function updateGrass(){
+    if (state.page !== 3) return;
+    const g = state.pageFX[3].grass;
+    const active = state.gestureActive.one;
+    if (active) {
+      while (g.length < 90) g.push(makeGrass());   // 90 棵
+      for (const gr of g) gr.phase += gr.sway;
+    } else {
+      for (const gr of g) gr.phase += gr.sway;
+      if (g.length > 0 && Math.random() < 0.08) g.pop();
+    }
+  }
+  function drawGrass(){
+    if (state.page !== 3) return;
+    const g = state.pageFX[3].grass;
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const gr of g){
+      const sway = Math.sin(gr.phase) * gr.swayAmp;
+      const baseX = gr.x;
+      const baseY = H();
+      const topX = baseX + sway;
+      const topY = baseY - gr.h;
+      const grad = ctx.createLinearGradient(baseX, baseY, topX, topY);
+      grad.addColorStop(0,   `rgba(${gr.green - 30}, ${gr.green + 18}, ${gr.green - 12}, 0.9)`);
+      grad.addColorStop(0.5, `rgba(${gr.green + 10}, ${gr.green + 45}, ${gr.green + 5}, 0.8)`);
+      grad.addColorStop(1,   `rgba(${gr.green + 35}, ${gr.green + 65}, ${gr.green + 25}, 0.6)`);
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = gr.width;
+      ctx.beginPath();
+      ctx.moveTo(baseX, baseY);
+      ctx.quadraticCurveTo(baseX + sway * 0.45, baseY - gr.h * 0.55, topX, topY);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  function updateDrops(){
+    if (state.page !== 3) return;
+    const drops = state.pageFX[3].drops;
+    const active = state.gestureActive.one;
+    if (active && drops.length < 200 && Math.random() < 0.82) drops.push(makeDrop());
+    for (let i = drops.length - 1; i >= 0; i--){
+      const d = drops[i];
+      d.y += d.vy;
+      if (d.y > H() + 30) drops.splice(i, 1);
+    }
+  }
+  function drawDrops(){
+    if (state.page !== 3) return;
+    const drops = state.pageFX[3].drops;
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const d of drops){
+      ctx.strokeStyle = `rgba(185, 212, 225, ${d.alpha})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(d.x, d.y);
+      ctx.lineTo(d.x - 1.5, d.y + d.len);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================
+  //  小花系统：P4 持续食指手势 3 秒后，草顶端开出小花
+  //  花从草的顶部生长，带彩色花瓣 + 花心 + 轻微摇曳
+  // =========================================================
+  // 花色调色板（淡雅绚丽）
+  const FLOWER_PALETTE = [
+    [252, 180, 195],   // 浅粉
+    [255, 218, 170],   // 浅橙
+    [200, 170, 240],   // 薰衣紫
+    [160, 220, 210],   // 蓝绿
+    [255, 240, 160],   // 淡黄
+    [230, 150, 200],   // 玫粉
+    [190, 230, 160],   // 嫩草
+    [255, 200, 220],   // 樱粉
+  ];
+
+  function makeFlower(grassX, grassH, grassPhase, grassSwayAmp, grassIdx){
+    const c = choice(FLOWER_PALETTE);
+    return {
+      // 跟随草的顶端
+      grassX, grassH, grassPhase, grassSwayAmp,
+      grassIdx,           // 对应草的索引，用于实时同步摇摆
+      color: c,
+      petalR: rand(7, 13),
+      petalCount: Math.floor(rand(5, 8)),
+      phase: Math.random() * Math.PI * 2,
+      phaseSpeed: rand(0.008, 0.018),
+      growProgress: 0,
+      heartColor: [255, 240, 160]
+    };
+  }
+
+  function updateFlowers(){
+    if (state.page !== 3) return;
+    const flowers = state.pageFX[3].flowers;
+    const grass = state.pageFX[3].grass;
+    const active = state.gestureActive.one;
+
+    // 检查持续时间（oneHoldStart 由 applyGestureToPage 管理，这里只负责计时触发）
+    if (active && state.oneHoldStart > 0) {
+      const held = performance.now() - state.oneHoldStart;
+      if (held >= 3000 && !state.bloomTriggered) {
+        state.bloomTriggered = true;
+        flowers.length = 0;
+        // 只选 6~7 棵草开花
+        const count = Math.min(7, grass.length);
+        const indices = [];
+        while (indices.length < count) {
+          const r = Math.floor(Math.random() * grass.length);
+          if (!indices.includes(r)) indices.push(r);
+        }
+        for (const i of indices) {
+          const gr = grass[i];
+          flowers.push(makeFlower(gr.x, gr.h, gr.phase, gr.swayAmp, i));
+        }
+        showToast('草上开出小花 🌸', '');
+      }
+    }
+
+    // 手势消失时：花慢慢淡出消失
+    if (!active && flowers.length > 0 && Math.random() < 0.015) flowers.pop();
+
+    for (const fl of flowers) {
+      fl.phase += fl.phaseSpeed;
+      // 实时同步对应草的摇摆相位，让花真正长在草顶
+      const gr = grass[fl.grassIdx];
+      if (gr) fl.grassPhase = gr.phase;
+      if (fl.growProgress < 1) fl.growProgress = Math.min(1, fl.growProgress + 0.025);
+    }
+  }
+
+  function drawFlowers(){
+    if (state.page !== 3) return;
+    const flowers = state.pageFX[3].flowers;
+    if (!flowers || flowers.length === 0) return;
+    ctx.save();
+    for (const fl of flowers) {
+      if (fl.growProgress < 0.05) continue;
+      // 计算花的位置：跟随草顶端
+      const sway = Math.sin(fl.grassPhase) * fl.grassSwayAmp;
+      const fx = fl.grassX + sway;
+      const fy = H() - fl.grassH;
+      const scale = fl.growProgress;
+      const r = fl.petalR * scale;
+      const [rc, gc, bc] = fl.color;
+
+      ctx.save();
+      ctx.translate(fx, fy);
+      ctx.rotate(Math.sin(fl.phase) * 0.08);   // 微微摇头
+
+      // 外光晕
+      const glowG = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 2.5);
+      glowG.addColorStop(0, `rgba(${rc}, ${gc}, ${bc}, 0.25)`);
+      glowG.addColorStop(1, `rgba(${rc}, ${gc}, ${bc}, 0)`);
+      ctx.fillStyle = glowG;
+      ctx.beginPath(); ctx.arc(0, 0, r * 2.5, 0, Math.PI*2); ctx.fill();
+
+      // 花瓣（双层，外层大，内层小）
+      const pn = fl.petalCount;
+      for (let layer = 0; layer < 2; layer++) {
+        const pr = r * (layer === 0 ? 1.0 : 0.65);
+        const offset = layer === 0 ? 0 : Math.PI / pn;
+        const alpha = layer === 0 ? 0.82 : 0.65;
+        const colR = layer === 0 ? rc : Math.min(255, rc + 30);
+        const colG = layer === 0 ? gc : Math.min(255, gc + 30);
+        const colB = layer === 0 ? bc : Math.min(255, bc + 30);
+        ctx.fillStyle = `rgba(${colR}, ${colG}, ${colB}, ${alpha})`;
+        for (let p = 0; p < pn; p++) {
+          const angle = (p / pn) * Math.PI * 2 + offset;
+          const px = Math.cos(angle) * pr * 1.1;
+          const py = Math.sin(angle) * pr * 1.1;
+          ctx.beginPath();
+          ctx.ellipse(px, py, pr * 0.55, pr * 0.42, angle, 0, Math.PI*2);
+          ctx.fill();
+        }
+      }
+
+      // 花心
+      const [hR, hG, hB] = fl.heartColor;
+      const heartGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 0.55);
+      heartGrad.addColorStop(0, `rgba(255, 255, 200, 0.95)`);
+      heartGrad.addColorStop(0.5, `rgba(${hR}, ${hG}, ${hB}, 0.9)`);
+      heartGrad.addColorStop(1, `rgba(${Math.max(hR-40,0)}, ${Math.max(hG-40,0)}, ${Math.max(hB-40,0)}, 0.85)`);
+      ctx.fillStyle = heartGrad;
+      ctx.beginPath(); ctx.arc(0, 0, r * 0.52, 0, Math.PI*2); ctx.fill();
+
+      // 花心高光点
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+      ctx.beginPath(); ctx.arc(-r*0.12, -r*0.15, r*0.1, 0, Math.PI*2); ctx.fill();
+
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+  // =========================================================
+  function drawSkeleton(hands){
+    skCtx.clearRect(0, 0, W(), H());
+    if (state.page === 0 || !state.camOn) return;
+    if (!hands || hands.length === 0) return;
+    const kp = hands[0].keypoints;
+    if (!kp || kp.length < 21) return;
+
+    // 计算摄像头框的屏幕位置
+    const frame = camFrame.getBoundingClientRect();
+
+    // 视频坐标 → 屏幕坐标
+    const vw = video.videoWidth || 1280;
+    const vh = video.videoHeight || 720;
+    const sx = frame.width / vw;
+    const sy = frame.height / vh;
+
+    function toScreen(p){
+      // 注意：视频水平镜像，所以镜像 x
+      const x = frame.left + (vw - p.x) * sx;
+      const y = frame.top + p.y * sy;
+      return { x, y };
+    }
+
+    skCtx.save();
+    // 骨架连线
+    const conn = [
+      [0,1],[1,2],[2,3],[3,4],
+      [0,5],[5,6],[6,7],[7,8],
+      [0,9],[9,10],[10,11],[11,12],
+      [0,13],[13,14],[14,15],[15,16],
+      [0,17],[17,18],[18,19],[19,20],
+      [5,9],[9,13],[13,17],[0,17]
+    ];
+    skCtx.strokeStyle = 'rgba(185, 232, 185, 0.85)';
+    skCtx.lineWidth = 1.5;
+    skCtx.beginPath();
+    for (const [a,b] of conn){
+      const pa = toScreen(kp[a]);
+      const pb = toScreen(kp[b]);
+      skCtx.moveTo(pa.x, pa.y);
+      skCtx.lineTo(pb.x, pb.y);
+    }
+    skCtx.stroke();
+    // 关键点
+    for (let i = 0; i < kp.length; i++){
+      const p = toScreen(kp[i]);
+      skCtx.fillStyle = i === 0 ? 'rgba(232, 200, 120, 1)' : 'rgba(185, 232, 185, 0.95)';
+      skCtx.beginPath();
+      skCtx.arc(p.x, p.y, i === 0 ? 4 : 2.5, 0, Math.PI*2);
+      skCtx.fill();
+    }
+    skCtx.restore();
+  }
+
+  // =========================================================
+  //  渲染主循环
+  // =========================================================
+  let lastDraw = 0;
+  let lastDetect = 0;
+  let detectInFlight = false;
+  let detectFrames = 0;
+  let detectLastSample = performance.now();
+  let renderFrames = 0;
+  let renderLastSample = performance.now();
+
+  function loop(t){
+    state.rafId = requestAnimationFrame(loop);
+
+    // 手势激活态衰减（one 手势不在这里重置，避免干扰 3 秒计时）
+    if (state.lastGesture === '—' && (t - state.lastHandSeen) > 600) {
+      state.gestureActive.ok   = false;
+      state.gestureActive.open = false;
+    }
+
+    // FPS 统计
+    renderFrames++;
+    if (t - renderLastSample > 1000) {
+      state.fps = Math.round(renderFrames * 1000 / (t - renderLastSample));
+      renderFrames = 0;
+      renderLastSample = t;
+      setRecog('rFps', state.fps + ' / ' + state.detectFps, state.fps > 0 ? 'live' : 'warn');
+    }
+
+    // 渲染节流 ~60fps
+    if (t - lastDraw >= 16) {
+      lastDraw = t;
+
+      ctx.clearRect(0, 0, W(), H());
+
+      if (state.page === 1) {
+        updateFireflies();
+        drawFireflies();
+      }
+      if (state.page === 2) {
+        updateButterflies();
+        drawButterflies();
+      }
+      if (state.page === 3) {
+        updateGrass();
+        drawGrass();
+        updateFlowers();
+        drawFlowers();
+        updateDrops();
+        drawDrops();
+        updateVines();
+        drawVines();
+      }
+    }
+
+    // 检测节流 ~6fps（更频繁以提高识别灵敏度）
+    if (state.camOn && !detectInFlight && (t - lastDetect >= 160)) {
+      lastDetect = t;
+      runDetection();
+    }
+  }
+
+  // =========================================================
+  //  检测流程
+  // =========================================================
+  async function runDetection(){
+    if (!state.camOn) return;
+    if (detectInFlight) return;
+    detectInFlight = true;
+    try {
+      let hands = [], faces = [];
+      if (state.handModel) {
+        try {
+          hands = await state.handModel.estimateHands(video, { flipHorizontal: true });
+        } catch(e){ console.warn('hand estimate fail', e); }
+      }
+      if (state.faceModel) {
+        try {
+          faces = await state.faceModel.estimateFaces(video, { flipHorizontal: true });
+        } catch(e){ console.warn('face estimate fail', e); }
+      }
+      processHand(hands);
+      processFace(faces);
+      drawSkeleton(hands);
+    } catch (e) {
+      console.warn('Detect err:', e);
+    } finally {
+      detectInFlight = false;
+      // 统计检测 fps
+      detectFrames++;
+      const now = performance.now();
+      if (now - detectLastSample > 1000) {
+        state.detectFps = Math.round(detectFrames * 1000 / (now - detectLastSample));
+        detectFrames = 0;
+        detectLastSample = now;
+      }
+    }
+  }
+
+  // =========================================================
+  //  手势判定 - v6 强化版
+  //  - 用 PIP 关节夹角判定更稳健
+  //  - 滑动平均稳定输出
+  // =========================================================
+  // 状态：滑动窗口
+  const gestureWindow = [];
+  const GESTURE_WINDOW = 4;   // 连续 4 帧投票
+
+  function recognizeGesture(kp){
+    if (!kp || kp.length < 21) return 'other';
+    const wrist = kp[0];
+    const mcp = { index: kp[5], middle: kp[9], ring: kp[13], pinky: kp[17] };
+    const tips = { thumb: kp[4], index: kp[8], middle: kp[12], ring: kp[16], pinky: kp[20] };
+    const pip = { index: kp[6], middle: kp[10], ring: kp[14], pinky: kp[18] };
+
+    // 用 pip 关节做"伸直"判定：tip 离 wrist 比 pip 离 wrist 远 1.15 倍以上才算伸直
+    const fingerExt = {
+      index:  dist(tips.index,  wrist) > dist(pip.index,  wrist)  * 1.20,
+      middle: dist(tips.middle, wrist) > dist(pip.middle, wrist) * 1.20,
+      ring:   dist(tips.ring,   wrist) > dist(pip.ring,   wrist) * 1.20,
+      pinky:  dist(tips.pinky,  wrist) > dist(pip.pinky,  wrist) * 1.20
+    };
+    const extCount = [fingerExt.index, fingerExt.middle, fingerExt.ring, fingerExt.pinky].filter(Boolean).length;
+
+    // OK 手势：拇指尖与食指尖接近 + 中/无名/小指伸直
+    const thumbIndexDist = dist(tips.thumb, tips.index);
+    const handSize = dist(kp[0], kp[9]) || 100;
+    const isOk = thumbIndexDist < handSize * 0.35 && fingerExt.middle && fingerExt.ring && fingerExt.pinky;
+
+    if (isOk) return 'ok';
+    if (extCount >= 4) return 'open';
+    if (extCount === 0) return 'fist';
+    if (fingerExt.index && !fingerExt.middle && !fingerExt.ring && !fingerExt.pinky) return 'one';
+    return 'other';
+  }
+
+  function stableGesture(raw){
+    gestureWindow.push(raw);
+    if (gestureWindow.length > GESTURE_WINDOW) gestureWindow.shift();
+    // 投票
+    const counts = {};
+    for (const g of gestureWindow) counts[g] = (counts[g] || 0) + 1;
+    let best = '—', bestN = 0;
+    for (const g in counts){
+      if (counts[g] > bestN) { best = g; bestN = counts[g]; }
+    }
+    // 需要至少占窗口的 50% 才输出（避免抖）
+    if (bestN >= Math.ceil(GESTURE_WINDOW * 0.5)) return best;
+    return '—';
+  }
+
+  function processHand(hands){
+    if (!hands || hands.length === 0){
+      if (state.lastGesture !== '—') {
+        state.lastGesture = '—';
+        state.stableGesture = '—';
+        setStatus('sGesture', '未检测到手势 · 等待中', 'warn');
+        setRecog('rGesture', '—', 'idle');
+        setRecog('rHand', '0', 'warn');
+      }
+      // 手势真正消失：重置 one 计时
+      state.gestureActive.ok   = false;
+      state.gestureActive.open = false;
+      state.gestureActive.one  = false;
+      state.oneHoldStart = 0;
+      return;
+    }
+    const hand = hands[0];
+    const kp = hand.keypoints;
+    state.recog.hand = kp ? kp.length : 0;
+    state.recog.handScore = hand.handedness ? Math.round((hand.handedness === 'Left' ? 0.9 : 0.9) * 100) : 0;
+    setRecog('rHand', kp.length + ' 点', 'live');
+
+    const raw = recognizeGesture(kp);
+    state.lastHandSeen = performance.now();
+    // 滑动稳定
+    const stable = stableGesture(raw);
+    state.lastGesture = raw;
+    state.stableGesture = stable;
+
+    if (stable === '—') {
+      setStatus('sGesture', '手势不稳定 · 请保持', 'warn');
+      setRecog('rGesture', rawLabel(raw), 'warn');
+    } else {
+      // P4 食指：显示开花倒计时
+      let label = rawLabel(stable);
+      if (state.page === 3 && stable === 'one' && state.oneHoldStart > 0 && !state.bloomTriggered) {
+        const remain = Math.max(0, 3 - (performance.now() - state.oneHoldStart) / 1000);
+        label += remain > 0 ? ` (${remain.toFixed(1)}s)` : ' 🌸';
+      }
+      setStatus('sGesture', label, 'ok');
+      setRecog('rGesture', label, 'live');
+    }
+
+    // 根据当前页 + 稳定手势，更新激活态
+    applyGestureToPage(stable);
+  }
+
+  function applyGestureToPage(g){
+    if (state.page === 1) {
+      state.gestureActive.ok   = (g === 'ok');
+    } else if (state.page === 2) {
+      state.gestureActive.open = (g === 'open');
+    } else if (state.page === 3) {
+      const wasOne = state.gestureActive.one;
+      const nowOne = (g === 'one');
+      state.gestureActive.one = nowOne;
+      // 手势从无→有时，启动计时
+      if (!wasOne && nowOne) {
+        if (state.oneHoldStart === 0) state.oneHoldStart = performance.now();
+      }
+      // 手势消失时，重置计时
+      if (wasOne && !nowOne) {
+        state.oneHoldStart = 0;
+      }
+    }
+  }
+  function rawLabel(g){
+    return {
+      'ok': 'OK · 萤火',
+      'open': '张掌 · 蝴蝶',
+      'one': '食指 · 草木',
+      'fist': '握拳',
+      'other': '其他',
+      '—': '—'
+    }[g] || g;
+  }
+
+  // =========================================================
+  //  人脸判定
+  // =========================================================
+  function processFace(faces){
+    if (!faces || faces.length === 0){
+      if (state.lastFaceState !== '—') {
+        state.lastFaceState = '—';
+        setStatus('sFaceDet', '未检测到人脸', 'warn');
+        setRecog('rFace', '0', 'warn');
+      }
+      return;
+    }
+    state.lastFaceSeen = performance.now();
+    const f = faces[0];
+    const box = f.box || f.boundingBox;
+    if (!box) return;
+    const cx = (box.xMin || box.left) + ((box.width || (box.right-box.left)) / 2);
+    const size = box.width || (box.right - box.left);
+    const vw = video.videoWidth || 1280;
+    let stateFace = 'center';
+    if (size > vw * 0.45) stateFace = 'close';
+    else if (size < vw * 0.18) stateFace = 'far';
+    if (cx < vw * 0.38) stateFace = 'left';
+    else if (cx > vw * 0.62) stateFace = 'right';
+    state.lastFaceState = stateFace;
+    state.recog.face = 1;
+    state.recog.faceScore = Math.round((f.score || 0.9) * 100);
+    setRecog('rFace', '1 (' + state.recog.faceScore + '%)', 'live');
+    setStatus('sFaceDet', faceLabel(stateFace), 'ok');
+  }
+  function faceLabel(s){
+    return { 'center':'居中', 'left':'偏左', 'right':'偏右', 'close':'靠近', 'far':'远离' }[s] || '—';
+  }
+
+  function dist(a, b){
+    if (!a || !b) return 0;
+    const dx = a.x - b.x, dy = a.y - b.y;
+    return Math.hypot(dx, dy);
+  }
+
+  // =========================================================
+  //  启动
+  // =========================================================
+  state.rafId = requestAnimationFrame(loop);
+
+  // 延迟加载模型
+  setTimeout(() => {
+    loadModels().catch(e => {
+      console.warn('Models init fail', e);
+      showToast('模型初始化失败，仍可手动浏览', 'err');
+    });
+  }, 200);
+
+  setTimeout(() => {
+    if (!state.camOn) {
+      showToast('点击左下「开启摄像头」+ 做出手势即可看到动效', 'warn');
+    }
+  }, 1500);
+
+  // 初始化第1页 chrome
+  showSceneChrome(0);
+
+})();
+</script>
+</body>
+</html>
